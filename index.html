@@ -71,7 +71,10 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--body);font
 .drop{position:absolute;left:50%;top:0;transform:translate(-50%,0);background:var(--sun);color:var(--sunInk);
   font-family:var(--display);font-weight:800;font-size:2.3rem;line-height:1;padding:14px 22px 10px;border-radius:20px;
   box-shadow:0 6px 0 rgba(0,0,0,.12);white-space:nowrap;text-align:center;max-width:90%;box-sizing:border-box}
-.drop .dots{display:block;font-size:1.2rem;letter-spacing:3px;white-space:normal;max-width:220px;line-height:1.35}
+.drop .dots{display:flex;flex-direction:column;align-items:flex-start;gap:7px;padding:3px 0 5px}
+.drop .dots .r{display:flex;gap:14px}
+.drop .dots .g{display:flex;gap:5px}
+.drop .dots i{display:block;width:15px;height:15px;border-radius:50%;background:currentColor}
 .drop.frz{background:var(--ice);color:#06263d}
 .drop.pop{animation:pop .35s ease-out forwards}
 .drop.miss{background:var(--bad);color:#fff}
@@ -566,6 +569,11 @@ let R=Math.random;
 const rnd=(a,b)=>a+Math.floor(R()*(b-a+1));
 const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=Math.floor(R()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;};
 const pickUI=a=>a[Math.floor(Math.random()*a.length)];
+/* dots to count: rows of 10, each split into two groups of 5 (like a ten-frame), so they always fit and are easy to count */
+function dotsHTML(n){let h='<span class="dots" role="img" aria-label="'+n+' dots">';
+  for(let r=0;r<n;r+=10){const k=Math.min(10,n-r),a=Math.min(5,k),b=k-a;
+    h+='<span class="r"><span class="g">'+'<i></i>'.repeat(a)+'</span>'+(b?'<span class="g">'+'<i></i>'.repeat(b)+'</span>':'')+'</span>';}
+  return h+'</span>';}
 function makeQ(){
   let t=cfg.topic;if(t==='mix')t=['add','sub','mul','div'][rnd(0,3)];
   const max=+cfg.range, big=cfg.table[0]==='u'?+cfg.table.slice(1):0, tb=(cfg.table==='any'||big)?0:+cfg.table, f=()=>tb||rnd(2,12);
@@ -575,7 +583,7 @@ function makeQ(){
   const pick=(n,cap,lo0)=>AR?rnd(...near(n,cap)):rnd(lo0,n);
   const fac=()=>tb||(AR?rnd(10,12):rnd(2,12));
   let text,ans,html=null,sc=0,fa=0,fb=0;
-  if(t==='count'){const n=Math.min(max,20);ans=AR?rnd(...near(n,false)):rnd(1,n);html='<span class="dots">'+'●'.repeat(ans)+'</span>';text='count '+ans;}
+  if(t==='count'){const n=Math.min(max,20);ans=AR?rnd(...near(n,false)):rnd(1,n);html=dotsHTML(ans);text='count '+ans;}
   else if(t==='add'){const r=AR?near(max,false).map(x=>x*P):[D?1:0,max*P],a=rnd(...r),b=rnd(...r);text=fmt(a,D)+' + '+fmt(b,D);ans=a+b;sc=D;}
   else if(t==='sub'){let a,b;if(AR){const r=near(max,false).map(x=>x*P);a=rnd(...r);b=rnd(r[0],a);}else{a=rnd(1,max*P);b=rnd(D?1:0,a);}
     text=fmt(a,D)+' − '+fmt(b,D);ans=a-b;sc=D;}
