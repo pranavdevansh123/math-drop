@@ -431,7 +431,14 @@ canvas#fx{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z
    const FIREBASE_CONFIG = { apiKey: "AIza...", authDomain: "...", projectId: "...",
      storageBucket: "...", messagingSenderId: "...", appId: "..." };
    Leave null and the game still works, with a leaderboard on each device. Races never need it. */
-const FIREBASE_CONFIG = null;
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyC8w3XeujcLmGi1D0A9EHkSLpV08tis99M",
+  authDomain: "math-drop-leaderboard.firebaseapp.com",
+  projectId: "math-drop-leaderboard",
+  storageBucket: "math-drop-leaderboard.firebasestorage.app",
+  messagingSenderId: "561782227472",
+  appId: "1:561782227472:web:ece5b0edb53f52d2258095"
+};
 /* Optional: an email address parents can write to, to have a name removed. Leave "" for none. */
 const CONTACT_EMAIL = "";
 /* Relay server for races (see README.md, "Relay server").
