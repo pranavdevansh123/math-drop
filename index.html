@@ -783,15 +783,19 @@ $('lbSave').addEventListener('click',()=>{const n=$('lbName').value.trim();const
     try{const s=await ref.get();if(s.exists&&s.data().name!==n){await ref.update({name:n});$('lbMsg').textContent='Saved as '+n+'.';}}
     catch(e){if(refused(e))canWrite=false;}});});
 
-/* ---------- race friends (device to device) ----------
+/* ---------- race friends (device to device, Firebase as backup) ----------
    The device that makes a race is the host and runs it. Friends' devices connect straight to
-   the host with WebRTC. PeerJS's free helper only introduces the devices to each other;
-   no race data is stored anywhere and no database is used. */
+   the host with WebRTC; PeerJS's free helper only introduces the devices to each other.
+   When two devices can't connect directly (some mobile networks block it), and Firebase is set up,
+   race messages go through the Firebase database instead: the host keeps rooms/<CODE> up to date
+   and each such friend writes rooms/<CODE>/players/<id>. */
 const PEER_LIB=['https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js','https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'];
 const PREFIX='mathdrop-v1-';
 const MAX_PLAYERS=8;
 const RACE={code:null,host:false,peer:null,conns:new Map(),hostConn:null,hostPid:'',state:'lobby',round:0,seed:1,cfg:null,
-  players:[],played:-1,me:null,saved:null,waitOver:false,waitT:0,myScore:0,myRight:0,cheered:false,lost:false};
+  players:[],played:-1,me:null,saved:null,waitOver:false,waitT:0,myScore:0,myRight:0,cheered:false,lost:false,
+  selfId:'',relay:false,relayDoc:'',unsub:[],created:0};
+const canRelay=()=>MODE==='firebase'&&!!LB.db;
 const ALPH='ABCDEFGHJKMNPQRSTUVWXYZ';
 const TOPIC_NAME={count:'Counting',add:'Adding',sub:'Taking away',mul:'Times',div:'Sharing',mix:'Mix it up'};
 const RELAY_ON=!!((METERED_TURN&&METERED_TURN.app&&METERED_TURN.apiKey)||(Array.isArray(RACE_ICE_SERVERS)&&RACE_ICE_SERVERS.length));
@@ -822,7 +826,7 @@ function raceBlocked(){
   if(MODE==='claude')return 'Racing friends works in the GitHub version of the game, not inside Claude. You can still play Normal here.';
   if(!window.RTCPeerConnection)return 'This browser can’t race. Try Chrome, Safari or Firefox.';
   return '';}
-const myRid=()=>RACE.peer?RACE.peer.id:'';
+const myRid=()=>RACE.selfId||'';
 function peerErrText(e){const t=e&&e.type;
   return t==='peer-unavailable'?'No race with that code. Check the letters, and that your friend still has the race open.'
     :(t==='network'||t==='server-error'||t==='socket-error'||t==='socket-closed'||t==='timeout')?'Couldn’t reach the race helper. Check your internet and try again.'
@@ -835,7 +839,7 @@ async function newPeer(id){const opts=await peerOptions();return new Promise((ok
   p.on('error',e=>{if(!done){done=true;try{p.destroy()}catch(x){}bad(e);}else if(RACE.peer===p)onPeerError(e);});
   setTimeout(()=>{if(!done){done=true;try{p.destroy()}catch(x){}bad({type:'timeout'});}},15000);});}
 function onPeerError(e){
-  if(!RACE.host&&e&&e.type==='peer-unavailable'&&!RACE.joined){raceMsg(peerErrText(e));leaveRoom(true);showPanel('setup');}}
+  if(!RACE.host&&e&&e.type==='peer-unavailable'&&!RACE.joined&&RACE.code)relayJoin(RACE.code,peerErrText(e));}
 function cfgText(c){if(!c)return'';const md=c.topic==='mul'||c.topic==='div';
   const ar=c.spread==='around',w=ar?'around ':'up to ';
   const size=c.topic==='count'?(ar?' · around '+Math.min(+c.range,20)+' dots':''):md?(c.table==='any'?(ar?' · tables 10–12':' · tables 2–12'):c.table[0]==='u'?' · '+w+c.table.slice(1)+' × '+c.table.slice(1):' · '+c.table+' times table'+(ar?' (around '+c.table+' × '+c.table+')':'')):' · numbers '+w+c.range;
@@ -854,19 +858,51 @@ async function createRace(){
   for(let tries=0;tries<5;tries++){
     let code='';for(let i=0;i<4;i++)code+=ALPH[Math.floor(Math.random()*ALPH.length)];
     try{const p=await newPeer(PREFIX+code);raceMsg('');startHost(p,code);return;}
-    catch(e){if(e&&e.type==='unavailable-id')continue;raceMsg(peerErrText(e));return;}
+    catch(e){if(e&&e.type==='unavailable-id')continue;
+      if(canRelay()){try{const r=await LB.db.doc('rooms/'+code).get(),d=r.exists?r.data():null;
+          if(d&&d.state!=='closed'&&Date.now()-(+d.at||0)<6*3600e3)continue;}catch(x){raceMsg(peerErrText(e));return;}
+        raceMsg('');startHost(null,code);return;}
+      raceMsg(peerErrText(e));return;}
   }
   raceMsg('Couldn’t make a race. Please try again.');
 }
 function startHost(p,code){
   leaveRoom(true);
-  Object.assign(RACE,{peer:p,code,host:true,joined:true,state:'lobby',round:0,played:-1,lost:false,hostPid:p.id,
+  const self=p?p.id:'h_'+pid;
+  Object.assign(RACE,{peer:p,code,host:true,joined:true,state:'lobby',round:0,played:-1,lost:false,hostPid:self,selfId:self,created:Date.now(),
     cfg:{topic:cfg.topic,range:cfg.range,table:cfg.table,dec:cfg.dec,speed:cfg.speed,spread:cfg.spread,ranked:cfg.raceRanked},
-    players:[{id:p.id,name:myName()||'Player',score:0,right:0,done:false,round:0}]});
+    players:[{id:self,name:myName()||'Player',score:0,right:0,done:false,round:0}]});
   RACE.me={score:0,right:0,done:false};
-  p.on('connection',hostAccept);
-  p.on('disconnected',()=>{try{if(!p.destroyed)p.reconnect();}catch(e){}});  /* only the helper link dropped: players already connected stay connected */
+  if(p){p.on('connection',hostAccept);
+    p.on('disconnected',()=>{try{if(!p.destroyed)p.reconnect();}catch(e){}});}  /* only the helper link dropped: players already connected stay connected */
+  if(canRelay()){  /* let friends who can't connect directly join through Firebase */
+    RACE.unsub.push(LB.db.collection('rooms/'+code+'/players').onSnapshot(sn=>hostRelaySync(sn.docs),()=>{}));
+    roomWrite(true);}
   openLobby();hostBroadcast(true);
+}
+function hostRelaySync(docs){
+  if(!RACE.host)return;const now=Date.now();let changed=false;
+  docs.forEach(d=>{const x=d.data()||{},id='r_'+d.id;let p=RACE.players.find(q=>q.id===id);
+    if(x.left||now-(+x.at||0)>10*60e3){if(p){RACE.players=RACE.players.filter(q=>q.id!==id);changed=true;}return;}
+    if(!p){if(RACE.players.length>=MAX_PLAYERS)return;
+      p={id,name:safeName(x.name),score:0,right:0,done:false,round:RACE.state==='playing'?-1:RACE.round};RACE.players.push(p);changed=true;}
+    if(+x.round===RACE.round&&p.round===RACE.round){
+      const sc=Math.max(0,Math.min(100000,+x.score||0)),rt=Math.max(0,Math.min(10000,+x.right||0)),dn=!!x.done;
+      if(sc!==p.score||rt!==p.right||dn!==p.done){Object.assign(p,{score:sc,right:rt,done:dn});changed=true;}}});
+  if(changed)hostBroadcast();
+}
+let rwT=0,rwLast=0,rwBusy=false,rwAgain=false;
+function roomWrite(now){   /* keep rooms/<CODE> up to date for friends joined through Firebase: at most once a second */
+  if(!RACE.host||!canRelay()||!RACE.code)return;
+  if(!now&&!RACE.players.some(p=>p.id.startsWith('r_')))return;
+  if(rwBusy){rwAgain=true;return;}
+  const wait=now?0:Math.max(0,1000-(Date.now()-rwLast));
+  clearTimeout(rwT);rwT=setTimeout(async()=>{
+    if(!RACE.host||!RACE.code)return;rwBusy=true;rwLast=Date.now();const code=RACE.code;
+    const d={host:RACE.selfId,state:RACE.state,round:RACE.round,seed:RACE.seed,cfg:RACE.cfg,created:RACE.created,at:Date.now(),
+      players:RACE.players.map(p=>({id:p.id,name:p.name,score:p.score,right:p.right,done:!!p.done,round:p.round}))};
+    try{await LB.db.doc('rooms/'+code).set(d);}catch(e){}
+    rwBusy=false;if(rwAgain){rwAgain=false;roomWrite();}},wait);
 }
 function hostAccept(c){
   c.on('data',d=>hostOnData(c,d));
@@ -889,9 +925,9 @@ function hostOnData(c,d){
 let bT=0;
 function hostBroadcast(now){ /* send the room to everyone, at most about 6 times a second */
   if(!RACE.host)return;
-  const go=()=>{bT=0;if(!RACE.host||!RACE.peer)return;
-    const s={t:'room',code:RACE.code,host:RACE.peer.id,state:RACE.state,round:RACE.round,seed:RACE.seed,cfg:RACE.cfg,players:RACE.players};
-    RACE.conns.forEach(c=>{try{if(c.open)c.send(s);}catch(e){}});onRoom(s);};
+  const go=()=>{bT=0;if(!RACE.host)return;
+    const s={t:'room',code:RACE.code,host:RACE.selfId,state:RACE.state,round:RACE.round,seed:RACE.seed,cfg:RACE.cfg,players:RACE.players};
+    RACE.conns.forEach(c=>{try{if(c.open)c.send(s);}catch(e){}});onRoom(s);roomWrite(now===true&&s.state==='playing');};
   if(now){clearTimeout(bT);go();return;}
   if(!bT)bT=setTimeout(go,150);
 }
@@ -904,18 +940,40 @@ async function joinRace(){
   const name=takeName();if(!name)return;
   raceMsg('Looking for race '+code+'…');
   try{await loadPeer();}catch(e){raceMsg('Couldn’t load the race tools. Check your internet and try again.');return;}
-  let p;try{p=await newPeer();}catch(e){raceMsg(peerErrText(e));return;}
+  let p;try{p=await newPeer();}catch(e){relayJoin(code,peerErrText(e));return;}
   leaveRoom(true);
-  Object.assign(RACE,{peer:p,code,host:false,joined:false,played:-2,lost:false,players:[]});
+  Object.assign(RACE,{peer:p,code,host:false,joined:false,played:-2,lost:false,players:[],selfId:p.id});
   RACE.me={score:0,right:0,done:false};
   const c=p.connect(PREFIX+code,{reliable:true});RACE.hostConn=c;
-  const to=setTimeout(()=>{if(!RACE.joined&&RACE.peer===p){raceMsg(RELAY_ON?'Couldn’t connect to that race. Check the code, and that the host still has the race open.':'Couldn’t connect to that race. Check the code. If it still fails, try both devices on the same Wi-Fi.');leaveRoom(true);}},15000);
+  const to=setTimeout(()=>{if(!RACE.joined&&RACE.peer===p)relayJoin(code,RELAY_ON?'Couldn’t connect to that race. Check the code, and that the host still has the race open.':'Couldn’t connect to that race. Check the code. If it still fails, try both devices on the same Wi-Fi.');},12000);
   c.on('open',()=>{clearTimeout(to);RACE.joined=true;try{c.send({t:'hello',name:myName()});}catch(e){}raceMsg('');openLobby();});
   c.on('data',d=>{if(RACE.hostConn!==c||!d)return;
     if(d.t==='room')onRoom(d);
     else if(d.t==='full'){raceMsg('That race is full ('+MAX_PLAYERS+' players).');leaveRoom(true);showPanel('setup');}});
   c.on('close',()=>{if(RACE.hostConn===c)hostGone();});
   c.on('error',()=>{});
+}
+async function relayJoin(code,failMsg){   /* join through Firebase when a direct connection isn't possible */
+  const fail=t=>{leaveRoom(true);showPanel('setup');raceMsg(t);};
+  if(!canRelay()){fail(failMsg);return;}
+  if(RACE.relaying===code)return;RACE.relaying=code;
+  raceMsg('Connecting another way…');
+  let d=null;try{const r=await LB.db.doc('rooms/'+code).get();d=r.exists?r.data():null;}catch(e){RACE.relaying='';fail('Couldn’t reach the race. Check your internet and try again.');return;}
+  RACE.relaying='';
+  if(!d||d.state==='closed'||Date.now()-(+d.at||0)>6*3600e3){fail('No race with code '+code+'. Check the letters, and that your friend still has the race open.');return;}
+  leaveRoom(true);
+  const docId=pid+'_'+hashStr((myName()||'player').toLowerCase());
+  Object.assign(RACE,{code,host:false,joined:true,relay:true,selfId:'r_'+docId,relayDoc:'rooms/'+code+'/players/'+docId,played:-2,lost:false,players:[]});
+  RACE.me={score:0,right:0,done:false};
+  writeMe({});
+  RACE.unsub.push(LB.db.doc('rooms/'+code).onSnapshot(x=>{if(!x.exists||RACE.code!==code)return;const r=x.data()||{};
+    if(r.state==='closed'){hostGone();return;}onRoom(Object.assign({t:'room'},r));},()=>{}));
+  raceMsg('');openLobby();
+}
+let rlBusy=false,rlNext=null;
+function relayWrite(path,data){   /* one write at a time; only the newest waiting update is sent */
+  if(rlBusy){rlNext=[path,data];return;}
+  rlBusy=true;LB.db.doc(path).set(data).catch(()=>{}).then(()=>{rlBusy=false;if(rlNext){const n=rlNext;rlNext=null;relayWrite(n[0],n[1]);}});
 }
 function hostGone(){
   if(st&&st.race&&st.running){RACE.lost=true;return;}   /* let them finish this race first */
@@ -937,6 +995,7 @@ function writeMe(f){
   Object.assign(RACE.me,f);
   if(RACE.host){const p=RACE.players.find(x=>x.id===myRid());
     if(p)Object.assign(p,{round:RACE.played,score:RACE.me.score||0,right:RACE.me.right||0,done:!!RACE.me.done});hostBroadcast();}
+  else if(RACE.relay&&canRelay()){relayWrite(RACE.relayDoc,{name:myName()||'Player',score:RACE.me.score||0,right:RACE.me.right||0,done:!!RACE.me.done,round:Math.max(0,RACE.played),at:Date.now(),left:false});}
   else if(RACE.hostConn&&RACE.hostConn.open){try{RACE.hostConn.send({t:'me',round:RACE.played,score:RACE.me.score||0,right:RACE.me.right||0,done:!!RACE.me.done});}catch(e){}}
 }
 function openLobby(){
@@ -945,13 +1004,17 @@ function openLobby(){
   showPanel('lobby');renderLobby();
 }
 function leaveRoom(quiet){
-  clearTimeout(RACE.waitT);clearTimeout(bT);bT=0;
+  clearTimeout(RACE.waitT);clearTimeout(bT);bT=0;clearTimeout(rwT);
+  RACE.unsub.forEach(u=>{try{u()}catch(e){}});RACE.unsub=[];
+  if(RACE.code&&canRelay()){   /* tell Firebase friends the race closed, or that this friend left */
+    if(RACE.host)LB.db.doc('rooms/'+RACE.code).update({state:'closed',at:Date.now()}).catch(()=>{});
+    else if(RACE.relay)LB.db.doc(RACE.relayDoc).set({name:myName()||'Player',score:0,right:0,done:false,round:0,at:Date.now(),left:true}).catch(()=>{});}
   RACE.conns.forEach(c=>{try{c.close()}catch(e){}});RACE.conns=new Map();
-  const old=RACE.peer;Object.assign(RACE,{code:null,host:false,joined:false,peer:null,hostConn:null,players:[],me:null});
+  const old=RACE.peer;Object.assign(RACE,{code:null,host:false,joined:false,peer:null,hostConn:null,players:[],me:null,selfId:'',relay:false,relayDoc:''});
   if(old){try{old.destroy()}catch(e){}}
   if(!quiet){try{history.replaceState(null,'',location.pathname+location.search);}catch(e){}showPanel('setup');}
 }
-window.addEventListener('pagehide',()=>{if(RACE.peer){try{RACE.peer.destroy()}catch(e){}}});
+window.addEventListener('pagehide',()=>{if(RACE.code)leaveRoom(true);});
 function renderLobby(){
   if(!RACE.code)return;
   $('lbyCode').textContent=RACE.code;
@@ -1023,7 +1086,7 @@ function renderRaceOver(){
   const rows=RACE.players.filter(p=>p.round===RACE.played).map(p=>p.id===me?Object.assign({},p,{score:RACE.myScore||0,done:true}):p);
   if(!rows.some(p=>p.id===me))rows.push({id:me,name:myName()||'Player',score:RACE.myScore||0,done:true});
   rows.sort((a,b)=>b.score-a.score);
-  const allDone=rows.every(p=>p.done),pos=rows.findIndex(p=>p.id===me)+1,final=allDone||RACE.waitOver;
+  const allDone=rows.every(p=>p.done),myS=(rows.find(p=>p.id===me)||{}).score||0,pos=1+rows.filter(p=>p.id!==me&&p.score>myS).length,final=allDone||RACE.waitOver;
   $('roList').innerHTML=rows.map((p,i)=>'<li class="'+(p.id===me?'me':'')+'"><span class="pos">'+(i<3?MEDAL[i]:i+1)+'</span><span class="nm">'+esc(p.name)+(p.id===me?' (you)':'')+(p.done||final?'':' <span class="st">still playing…</span>')+'</span><b>'+p.score.toLocaleString()+'</b></li>').join('');
   $('roTitle').textContent=!final?'Time’s up!':rows.length===1?'Race finished!':pos===1?'You won! 🏆':'You came '+ordinal(pos)+'! 👏';
   const n=RACE.myRight||0;
@@ -1061,7 +1124,7 @@ function listen(db){
   renderBoard();
 }
 function loadScript(src){return new Promise((ok,bad)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>bad(new Error('load'));document.head.appendChild(s);});}
-const RACE_NOTE=' Races connect your device straight to your friends’ devices; a free helper service (PeerJS) only introduces the devices'+(RELAY_ON?', and when phones can’t connect directly a relay server passes race messages along':'')+'. Nothing from a race is saved anywhere.';
+const RACE_NOTE=' Races connect your device straight to your friends’ devices; a free helper service (PeerJS) only introduces the devices'+(RELAY_ON?', and when phones can’t connect directly a relay server passes race messages along':'')+(MODE==='firebase'?'. When phones can’t connect directly, race names and scores pass through this game’s Firebase database, where they are stored.':'. Nothing from a race is saved anywhere.');
 const online={firebase:'Online leaderboard: the nickname you type, your scores and a random code that stands for this device, kept in this game’s Firebase database, run by Google. Nothing else: no email, no location, no photos.'+RACE_NOTE,
   claude:'Online leaderboard: the nickname you type and your scores, kept in Claude where this game is hosted. Nothing else: no email, no location, no photos.',
   local:'The leaderboard stays on this device.'+RACE_NOTE};

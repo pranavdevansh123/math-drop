@@ -42,7 +42,7 @@ Only the leaderboard uses this. About 10 minutes; you need a Google account.
 Open the **Rules** tab, replace everything with this, and click **Publish**.
 They let anyone read the leaderboard and add or raise their own score, and block deleting,
 lowering someone's points, names with symbols, and saving anything that isn't a score.
-(If you pasted earlier rules with a `rooms` section, replace them with these: races no longer use Firebase.)
+(These also cover races: when two phones can't connect directly, the race goes through Firebase.)
 
 ```
 rules_version = '2';
@@ -61,6 +61,25 @@ service cloud.firestore {
         && request.resource.data.dv is number && request.resource.data.wv is number && request.resource.data.mv is number
         && (resource == null || request.resource.data.rp >= resource.data.rp);
       allow delete: if false;
+    }
+
+    // Races use these only when two phones can't connect directly
+    match /rooms/{code} {
+      allow read: if true;
+      allow create, update: if code.matches('^[A-Z]{4}$')
+        && request.resource.data.keys().hasOnly(['host','state','round','seed','cfg','players','created','at'])
+        && request.resource.data.state in ['lobby','playing','closed']
+        && request.resource.data.players is list && request.resource.data.players.size() <= 8;
+      allow delete: if false;
+
+      match /players/{pid} {
+        allow read: if true;
+        allow create, update: if pid.size() <= 60
+          && request.resource.data.keys().hasOnly(['name','score','right','done','round','at','left'])
+          && okName(request.resource.data.name)
+          && request.resource.data.score is number && request.resource.data.score >= 0 && request.resource.data.score <= 100000;
+        allow delete: if false;
+      }
     }
   }
 }
@@ -103,11 +122,12 @@ Near the top of `index.html`, in this line, replace `YOUR-USERNAME` with your Gi
   Nothing from a race is saved anywhere.
 - Up to 8 players. The host should **keep the game open on screen** during the race; if the host closes it,
   everyone finishes the race they are in and then it ends.
-- **Same Wi-Fi always works.** Between phones on different mobile networks, some networks block direct
-  connections. Set up the free relay server below and those races work too.
+- **Same Wi-Fi always works.** Some mobile networks block direct connections between phones. When that
+  happens and Firebase is set up (Step 2), the game automatically sends that race through Firebase instead.
+  A race uses only about 20–40 database writes. A TURN relay (Step 4) is an optional extra, not needed.
 - Races don't work inside Claude's preview of the game (it blocks device-to-device connections). They work on GitHub Pages.
 
-## Step 4 (recommended): Relay server for races on mobile data
+## Step 4 (optional): TURN relay server
 
 Some mobile networks (common with Jio, Airtel and Vi) don't let two phones connect directly, so a friend
 on mobile data may fail to join. A relay server fixes this by passing the race messages along. It is
