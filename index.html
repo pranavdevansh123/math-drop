@@ -303,6 +303,9 @@ canvas#fx{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z
       <p class="tip">Race friends on the same questions for 60 seconds. Make a race and share the code, or join a friend's race. Whoever makes the race picks what to practise above.</p>
       <div><div class="label">Your name</div>
         <div class="nameRow"><input id="raceName" maxlength="20" placeholder="Nickname, not your full name" autocomplete="off"></div></div>
+      <div><div class="label">Race type</div>
+        <div class="chips" id="raceRankChips"><button class="chip" id="rr-0" data-v="0">Unranked</button><button class="chip" id="rr-1" data-v="1">🏆 Ranked</button></div>
+        <p class="tip" style="margin-top:6px">Ranked races give rank points: 1st place ×1.5, 2nd ×1.25, 3rd ×1.1.</p></div>
       <button class="go" id="raceCreate">Make a race</button>
       <div><div class="label">Got a code from a friend?</div>
         <div class="nameRow"><input id="raceCode" maxlength="4" placeholder="ABCD" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="ghost sm" id="raceJoin">Join</button></div></div>
@@ -339,6 +342,7 @@ canvas#fx{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z
     <div class="code"><div><small>Race code</small><b id="lbyCode">ABCD</b></div><button class="ghost sm" id="lbyCopy">Copy invite</button></div>
     <p class="invite" id="lbyInvite" hidden></p>
     <p class="tip" id="lbyCfg"></p>
+    <div class="chips" id="lbyRank" hidden><button class="chip" data-v="0">Unranked</button><button class="chip" data-v="1">🏆 Ranked</button></div>
     <div><div class="label" id="lbyCount">Players</div><ol class="lb" id="lbyList"></ol></div>
     <button class="go" id="lbyStart">Start race</button>
     <p class="tip" id="lbyMsg" role="status"></p>
@@ -348,6 +352,8 @@ canvas#fx{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z
   <div class="card" id="raceOver" hidden>
     <h2 id="roTitle">Time's up!</h2>
     <ol class="lb" id="roList"></ol>
+    <div class="rankRes" id="roRank" hidden><div id="roBadge"></div><div><b id="roRankName"></b><small id="roRankLine"></small><span class="promo" id="roPromo"></span></div></div>
+    <p class="tip" id="roPost"></p>
     <p class="tip" id="roMsg">Waiting for everyone to finish…</p>
     <button class="go" id="roLobby">Back to lobby</button>
     <button class="ghost" id="roLeave">Leave race</button>
@@ -460,7 +466,7 @@ const pkey=k=>GLOBAL.has(k)?k:'md@'+CUR+':'+k;
 const store={get:k=>raw.get(pkey(k)),set:(k,v)=>raw.set(pkey(k),v)};
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const loadCfg=()=>({mode:store.get('md-mode')||'normal',game:store.get('md-game')||'classic',topic:store.get('md-topic')||'add',range:store.get('md-range')||'10',
-  table:store.get('md-table')||'any',speed:store.get('md-speed')||'14',dec:store.get('md-dec')||'0',ranked:store.get('md-ranked')||'0',spread:store.get('md-spread')==='around'?'around':'upto'});
+  table:store.get('md-table')||'any',speed:store.get('md-speed')||'14',dec:store.get('md-dec')||'0',ranked:store.get('md-ranked')||'0',spread:store.get('md-spread')==='around'?'around':'upto',raceRanked:store.get('md-raceRanked')==='1'?'1':'0'});
 let cfg=loadCfg();
 const SYNCS=[];
 const hashCode=(location.hash||'').slice(1).toUpperCase();
@@ -532,7 +538,7 @@ function chips(groupId,key){
   g.addEventListener('click',e=>{const c=e.target.closest('[data-v]');if(!c)return;cfg[key]=c.dataset.v;store.set('md-'+key,cfg[key]);sync();syncBoxes();});
   sync();SYNCS.push(sync);
 }
-['modeTabs:mode','gameChips:game','topicChips:topic','rangeChips:range','tableChips:table','speedChips:speed','decChips:dec','rankedChips:ranked','spreadChips:spread'].forEach(s=>{const[a,b]=s.split(':');chips(a,b);});
+['modeTabs:mode','gameChips:game','topicChips:topic','rangeChips:range','tableChips:table','speedChips:speed','decChips:dec','rankedChips:ranked','spreadChips:spread','raceRankChips:raceRanked'].forEach(s=>{const[a,b]=s.split(':');chips(a,b);});
 syncBoxes();
 function showStars(){$('totalStars').textContent='⭐ '+(+(store.get('md-stars')||0))+' stars collected';}
 showStars();
@@ -741,8 +747,8 @@ function renderBoard(){
 function newEntry(prev,gain,total){const k=keys(),nd={name:myName()||safeName(prev.name),rp:total,at:Date.now()};
   ['d','w','m'].forEach(t=>{nd[t+'k']=k[t];nd[t+'v']=(prev[t+'k']===k[t]?(+prev[t+'v']||0):0)+gain;});return nd;}
 const refused=e=>e&&(e.code==='invalid_argument'||e.code==='permission-denied');
-function postScore(gain,total){
-  const msg=t=>$('lbPost').textContent=t;
+function postScore(gain,total,where){
+  const msg=t=>$(where||'lbPost').textContent=t;
   if(MODE==='local'){const o=localLoad(),id=meId(),prev=o[id]||{};
     o[id]=newEntry(prev,gain,(+prev.rp||0)+gain);store.set('md-lb',JSON.stringify(o));
     msg('Saved to this device\'s leaderboard as '+o[id].name+' ✔');return;}
@@ -828,7 +834,7 @@ function cfgText(c){if(!c)return'';const md=c.topic==='mul'||c.topic==='div';
   const size=c.topic==='count'?(ar?' · around '+Math.min(+c.range,20)+' dots':''):md?(c.table==='any'?(ar?' · tables 10–12':' · tables 2–12'):c.table[0]==='u'?' · '+w+c.table.slice(1)+' × '+c.table.slice(1):' · '+c.table+' times table'+(ar?' (around '+c.table+' × '+c.table+')':'')):' · numbers '+w+c.range;
   const dec=c.topic!=='count'&&c.dec!=='0'?' · decimals 0.'+'0'.repeat(+c.dec-1)+'1':'';
   const sp={'14':'slow','9':'medium','6':'fast'}[c.speed]||'';
-  return (TOPIC_NAME[c.topic]||'')+size+dec+(sp?' · '+sp:'')+' · 60 seconds';}
+  return (c.ranked==='1'?'🏆 Ranked · ':'Unranked · ')+(TOPIC_NAME[c.topic]||'')+size+dec+(sp?' · '+sp:'')+' · 60 seconds';}
 function raceMsg(t){$('raceMsg').textContent=t;}
 function takeName(){const n=$('raceName').value.trim(),bad=checkName(n);if(bad){raceMsg(bad);$('raceName').focus();return '';}store.set('md-nick',n);whoLabel();return n;}
 
@@ -848,7 +854,7 @@ async function createRace(){
 function startHost(p,code){
   leaveRoom(true);
   Object.assign(RACE,{peer:p,code,host:true,joined:true,state:'lobby',round:0,played:-1,lost:false,hostPid:p.id,
-    cfg:{topic:cfg.topic,range:cfg.range,table:cfg.table,dec:cfg.dec,speed:cfg.speed,spread:cfg.spread},
+    cfg:{topic:cfg.topic,range:cfg.range,table:cfg.table,dec:cfg.dec,speed:cfg.speed,spread:cfg.spread,ranked:cfg.raceRanked},
     players:[{id:p.id,name:myName()||'Player',score:0,right:0,done:false,round:0}]});
   RACE.me={score:0,right:0,done:false};
   p.on('connection',hostAccept);
@@ -947,6 +953,8 @@ function renderLobby(){
   $('lbyCount').textContent='Players ('+ps.length+'/'+MAX_PLAYERS+')';
   $('lbyList').innerHTML=ps.map(p=>'<li class="'+(p.id===me?'me':'')+'"><span class="pos">'+(p.id===RACE.hostPid?'👑':'🙂')+'</span><span class="nm">'+esc(p.name)+(p.id===me?' (you)':'')+'</span></li>').join('');
   $('lbyStart').hidden=!RACE.host;
+  $('lbyRank').hidden=!RACE.host||RACE.state!=='lobby';
+  $('lbyRank').querySelectorAll('[data-v]').forEach(c=>c.setAttribute('aria-pressed',c.dataset.v===((RACE.cfg||{}).ranked==='1'?'1':'0')));
   if(!$('lbyInvite').hidden)return;
   $('lbyMsg').textContent=RACE.host?(ps.length<2?'Share the code with friends. Keep this screen open: your device is running the race.':'Everyone here? Press Start race. Keep this screen open while you race.'):'Waiting for the host to start the race…';
 }
@@ -959,9 +967,14 @@ $('lbyStart').addEventListener('click',()=>{
   RACE.round++;RACE.seed=1+Math.floor(Math.random()*2147483646);RACE.state='playing';
   RACE.players.forEach(p=>Object.assign(p,{score:0,right:0,done:false,round:RACE.round}));
   hostBroadcast(true);});
-$('lbyLeave').addEventListener('click',()=>leaveRoom());
-$('roLeave').addEventListener('click',()=>leaveRoom());
+$('lbyRank').addEventListener('click',e=>{const c=e.target.closest('[data-v]');
+  if(!c||!RACE.host||RACE.state!=='lobby')return;
+  RACE.cfg=Object.assign({},RACE.cfg,{ranked:c.dataset.v});cfg.raceRanked=c.dataset.v;store.set('md-raceRanked',c.dataset.v);SYNCS.forEach(f=>f());
+  hostBroadcast(true);});
+$('lbyLeave').addEventListener('click',()=>{awardRace();leaveRoom();});
+$('roLeave').addEventListener('click',()=>{awardRace();leaveRoom();});
 $('roLobby').addEventListener('click',()=>{
+  awardRace();
   if(RACE.lost){leaveRoom(true);showPanel('setup');raceMsg('The host left, so the race ended.');return;}
   if(RACE.host&&RACE.state==='playing'){RACE.state='lobby';hostBroadcast(true);}
   showPanel('lobby');renderLobby();});
@@ -977,6 +990,7 @@ function countdown(r,room){
   tick();
 }
 function beginRace(room){
+  RACE.raceRanked=(room.cfg||{}).ranked==='1';RACE.awarded=false;
   RACE.saved=cfg;cfg=Object.assign({},cfg,room.cfg||{});
   R=seeded(+room.seed||1);
   start({race:true});
@@ -990,7 +1004,8 @@ function raceHud(){
 function finishRace(){
   R=Math.random;if(RACE.saved){cfg=RACE.saved;RACE.saved=null;}
   $('pauseBtn').hidden=false;$('hudRank').hidden=true;$('hudRank').className='rk';
-  RACE.myScore=st.score;RACE.myRight=st.right;
+  RACE.myScore=st.score;RACE.myRight=st.right;RACE.raceMult=st.mult;
+  $('roRank').hidden=true;$('roPost').textContent=RACE.raceRanked?'Rank points are added when everyone has finished.':'';
   writeMe({score:st.score,right:st.right,done:true});
   RACE.waitOver=!!RACE.lost;clearTimeout(RACE.waitT);RACE.waitT=setTimeout(()=>{RACE.waitOver=true;renderRaceOver();},20000);
   showPanel('raceOver');renderRaceOver();
@@ -1008,6 +1023,22 @@ function renderRaceOver(){
   $('roMsg').textContent=n+(n===1?' right answer. ':' right answers. ')+(RACE.lost?'The host left, so this was the last race.':final?(RACE.host?'Go back to the lobby to race again.':'The next race starts when the host presses Start.'):'Waiting for everyone to finish…');
   $('roLobby').textContent=RACE.lost?'Back to start':'Back to lobby';
   if(final&&pos===1&&rows.length>1&&!RACE.cheered){RACE.cheered=true;sfx.level();}
+  if(final)awardRace();
+}
+const PLACE_BONUS=[1.5,1.25,1.1];
+function awardRace(){   /* ranked races: score x settings multiplier x place bonus, once per race */
+  if(!RACE.raceRanked||RACE.awarded||RACE.myScore===undefined||!RACE.code)return;
+  RACE.awarded=true;
+  const me=myRid(),others=RACE.players.filter(p=>p.round===RACE.played&&p.id!==me);
+  const pos=1+others.filter(o=>o.score>RACE.myScore).length,bonus=others.length?(PLACE_BONUS[pos-1]||1):1;
+  const before=getRP(),gain=Math.round(RACE.myScore*(RACE.raceMult||1)*bonus),after=before+gain;store.set('md-rp',after);
+  const a=rankIdx(before),bI=rankIdx(after);
+  $('roRank').hidden=false;$('roBadge').innerHTML=badge(bI,'lg');$('roRankName').textContent=RANKS[bI].name;
+  $('roRankLine').textContent='+'+gain.toLocaleString()+' RP'+(bonus>1?' ('+ordinal(pos)+' place ×'+bonus+')':'')+' · '+after.toLocaleString()+' RP total';
+  $('roPromo').textContent=bI>a?(bI===39?'You reached PRODIGY V! 👑':'Promoted to '+RANKS[bI].name+'! 🎉'):(bI<39?(RANKS[bI+1].need-after).toLocaleString()+' RP to '+RANKS[bI+1].name:'Top rank! 👑');
+  if(bI>a)setTimeout(sfx.level,400);
+  updRankCard();
+  if(gain>0)postScore(gain,after,'roPost');else $('roPost').textContent='';
 }
 $('raceCreate').addEventListener('click',()=>{RACE.cheered=false;createRace();});
 $('raceJoin').addEventListener('click',()=>{RACE.cheered=false;joinRace();});
