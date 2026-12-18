@@ -265,14 +265,14 @@ canvas#fx{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z
         <button class="chip" id="t-div" data-v="div">Sharing ÷</button>
         <button class="chip" id="t-mix" data-v="mix">Mix it up</button>
       </div></div>
-    <div id="rangeBox"><div class="label">Size</div>
+    <div id="rangeBox"><div class="label" id="rangeLabel">Size</div>
       <div class="chips" id="rangeChips">
         <button class="chip" id="r-5" data-v="5">5</button>
         <button class="chip" id="r-10" data-v="10">10</button>
         <button class="chip" id="r-20" data-v="20">20</button>
         <button class="chip" id="r-50" data-v="50">50</button>
       </div></div>
-    <div id="tableBox" hidden><div class="label">Which table or size?</div>
+    <div id="tableBox" hidden><div class="label" id="tableLabel">Which table or size?</div>
       <div class="chips" id="tableChips">
         <button class="chip" data-v="any">All</button><button class="chip" data-v="2">2</button><button class="chip" data-v="3">3</button>
         <button class="chip" data-v="4">4</button><button class="chip" data-v="5">5</button><button class="chip" data-v="6">6</button>
@@ -496,7 +496,7 @@ function mult(){let m=1;const md=cfg.topic==='mul'||cfg.topic==='div';
   m*={'14':1,'9':1.2,'6':1.5}[cfg.speed]||1;
   if(cfg.topic==='count')m*=.5;else{m*=[1,1.25,1.5][+cfg.dec];if(md)m*={u20:1.2,u50:1.5,u99:2}[cfg.table]||1;else m*={'5':.6,'10':.8,'20':1,'50':1.2}[cfg.range]||1;}
   if(cfg.topic==='mix')m*=1.1;
-  const single=md&&cfg.table!=='any'&&cfg.table[0]!=='u';if(cfg.spread==='around'&&!single&&cfg.topic!=='count')m*=1.15;
+  if(cfg.spread==='around'&&cfg.topic!=='count')m*=1.15;
   return Math.round(m*10)/10;}
 let soundOn=store.get('md-sound')!=='off';
 function updRankCard(){const rp=getRP(),i=rankIdx(rp);
@@ -518,11 +518,13 @@ const ordinal=n=>n+(['th','st','nd','rd'][(n%100>10&&n%100<14)?0:(n%10<4?n%10:0)
 const MEDAL=['🥇','🥈','🥉'];
 
 /* ---------- settings ---------- */
-function syncBoxes(){const race=cfg.mode==='race',tb=cfg.topic==='mul'||cfg.topic==='div';
-  $('tableBox').hidden=!tb;$('rangeBox').hidden=tb;$('decBox').hidden=cfg.topic==='count';
+function syncBoxes(){const race=cfg.mode==='race',tb=cfg.topic==='mul'||cfg.topic==='div',mix=cfg.topic==='mix';
+  $('tableBox').hidden=!(tb||mix);$('rangeBox').hidden=tb;$('decBox').hidden=cfg.topic==='count';
+  $('rangeLabel').textContent=mix?'Size for adding and taking away':'Size';
+  $('tableLabel').textContent=mix?'Times and sharing: which table or size?':'Which table or size?';
   $('normalBox').hidden=race;$('raceBox').hidden=!race;$('start').hidden=race;
-  const single=tb&&cfg.table!=='any'&&cfg.table[0]!=='u';$('spreadBox').hidden=single;
-  if(!single){try{const q=makeQ();$('spreadEg').textContent=(cfg.spread==='around'?'Numbers close to the size. ':'Small and big numbers up to the size. ')+'Example: '+(q.html?q.ans+' dots to count':q.text);}catch(e){}}
+  const single=(tb||mix)&&cfg.table!=='any'&&cfg.table[0]!=='u';
+  try{const q=makeQ();$('spreadEg').textContent=(cfg.spread==='around'?(single&&tb?'Times the same number, give or take 2. ':'Numbers close to the size. '):'Small and big numbers up to the size. ')+'Example: '+(q.html?q.ans+' dots to count':q.text);}catch(e){}
   const rk=cfg.ranked==='1';$('rankCard').hidden=!rk;$('gameBox').hidden=rk;if(rk&&!race)updRankCard();}
 function chips(groupId,key){
   const g=$(groupId);
@@ -587,10 +589,10 @@ function makeQ(){
   else if(t==='add'){const r=AR?near(max,false).map(x=>x*P):[D?1:0,max*P],a=rnd(...r),b=rnd(...r);text=fmt(a,D)+' + '+fmt(b,D);ans=a+b;sc=D;}
   else if(t==='sub'){let a,b;if(AR){const r=near(max,false).map(x=>x*P);a=rnd(...r);b=rnd(r[0],a);}else{a=rnd(1,max*P);b=rnd(D?1:0,a);}
     text=fmt(a,D)+' − '+fmt(b,D);ans=a-b;sc=D;}
-  else if(t==='mul'){let a,b;if(big){a=pick(big,true,2);b=pick(big,true,2);}else{a=fac();b=tb?rnd(D?2:1,12):(AR?rnd(10,12):rnd(D?2:1,12));if(R()<.5)[a,b]=[b,a];}
+  else if(t==='mul'){let a,b;if(big){a=pick(big,true,2);b=pick(big,true,2);}else{a=fac();b=tb?(AR?rnd(...near(tb,false)):rnd(D?2:1,12)):(AR?rnd(10,12):rnd(D?2:1,12));if(R()<.5)[a,b]=[b,a];}
     if(D===2&&R()<.5){text=fmt(a,1)+' × '+fmt(b,1);}else{text=fmt(a,D)+' × '+b;}
     ans=a*b;sc=D;fa=a;fb=b;}
-  else{const b=big?pick(big,true,2):fac(),c=big?pick(big,true,2):(AR&&!tb?rnd(10,12):rnd(1,12));text=fmt(b*c,D)+' ÷ '+b;ans=c;sc=D;}
+  else{const b=big?pick(big,true,2):fac(),c=big?pick(big,true,2):AR?(tb?rnd(...near(tb,false)):rnd(10,12)):rnd(1,12);text=fmt(b*c,D)+' ÷ '+b;ans=c;sc=D;}
   const opts=new Set([ans]);
   if(sc>0&&R()<.7)opts.add(ans*10);let spread=Math.max(3,Math.round(ans*.3)),guard=0;
   if(t==='mul'&&big){shuffle([ans+fa,ans-fb,ans+10,ans-10,ans+fb]).forEach(v=>{if(v>=0&&opts.size<4)opts.add(v);});}
@@ -823,7 +825,7 @@ function onPeerError(e){
   if(!RACE.host&&e&&e.type==='peer-unavailable'&&!RACE.joined){raceMsg(peerErrText(e));leaveRoom(true);showPanel('setup');}}
 function cfgText(c){if(!c)return'';const md=c.topic==='mul'||c.topic==='div';
   const ar=c.spread==='around',w=ar?'around ':'up to ';
-  const size=c.topic==='count'?(ar?' · around '+Math.min(+c.range,20)+' dots':''):md?(c.table==='any'?(ar?' · tables 10–12':' · tables 2–12'):c.table[0]==='u'?' · '+w+c.table.slice(1)+' × '+c.table.slice(1):' · '+c.table+' times table'):' · numbers '+w+c.range;
+  const size=c.topic==='count'?(ar?' · around '+Math.min(+c.range,20)+' dots':''):md?(c.table==='any'?(ar?' · tables 10–12':' · tables 2–12'):c.table[0]==='u'?' · '+w+c.table.slice(1)+' × '+c.table.slice(1):' · '+c.table+' times table'+(ar?' (around '+c.table+' × '+c.table+')':'')):' · numbers '+w+c.range;
   const dec=c.topic!=='count'&&c.dec!=='0'?' · decimals 0.'+'0'.repeat(+c.dec-1)+'1':'';
   const sp={'14':'slow','9':'medium','6':'fast'}[c.speed]||'';
   return (TOPIC_NAME[c.topic]||'')+size+dec+(sp?' · '+sp:'')+' · 60 seconds';}
